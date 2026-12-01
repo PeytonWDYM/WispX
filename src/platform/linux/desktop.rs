@@ -133,6 +133,8 @@ pub fn style_options(window: &OptionsWindow) {
     glyphs.set_context("¶".into());
     glyphs.set_dictionary("≡".into());
     glyphs.set_listen("☊".into());
+    glyphs.set_history("⟲".into());
+    glyphs.set_copy("❐".into());
     window.set_startup_title("Start when you sign in".into());
     window.set_context_detail(
         "Send up to 2,000 characters around your cursor so punctuation and wording flow. \

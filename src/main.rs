@@ -114,9 +114,13 @@ fn linux() -> Result<i32, Box<dyn std::error::Error>> {
         .renderer_name("software".into())
         .select()?;
     if let Some(dir) = value("--options-tour")? {
+        let mut settings = SettingsStore::at(std::env::temp_dir().join("wispx-tour-settings.json"));
+        settings.value = SettingsStore::load()?.value;
+        settings.value.save_history = true;
         let ui = Options::new(
-            Rc::new(RefCell::new(SettingsStore::load()?)),
+            Rc::new(RefCell::new(settings)),
             Rc::new(RefCell::new(wispx::stats::StatsStore::load()?)),
+            Rc::new(RefCell::new(wispx::history::HistoryStore::fixture())),
             None,
             true,
         )?;
@@ -190,9 +194,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .renderer_name("software".into())
         .select()?;
     if let Some(dir) = value("--options-tour") {
+        let mut settings = SettingsStore::at(std::env::temp_dir().join("wispx-tour-settings.json"));
+        settings.value = SettingsStore::load()?.value;
+        settings.value.save_history = true;
         let ui = Options::new(
-            Rc::new(RefCell::new(SettingsStore::load()?)),
+            Rc::new(RefCell::new(settings)),
             Rc::new(RefCell::new(wispx::stats::StatsStore::load()?)),
+            Rc::new(RefCell::new(wispx::history::HistoryStore::fixture())),
             None,
             true,
         )?;

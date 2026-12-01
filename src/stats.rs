@@ -1,4 +1,4 @@
-//! Local daily word counts and spoken time. Transcript text is never persisted.
+//! Local daily word counts and spoken time. This file never stores transcript text.
 use crate::settings::{atomic_write, config_dir};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io, path::PathBuf, sync::OnceLock, time::Duration};
@@ -11,11 +11,14 @@ pub fn init_local_offset() {
     LOCAL_OFFSET.get_or_init(|| UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC));
 }
 
+/// The local offset captured at startup (UTC if uninitialized).
+pub(crate) fn local_offset() -> UtcOffset {
+    LOCAL_OFFSET.get().copied().unwrap_or(UtcOffset::UTC)
+}
+
 /// Today's date in the offset captured at startup (UTC if uninitialized).
 pub fn today() -> Date {
-    OffsetDateTime::now_utc()
-        .to_offset(LOCAL_OFFSET.get().copied().unwrap_or(UtcOffset::UTC))
-        .date()
+    OffsetDateTime::now_utc().to_offset(local_offset()).date()
 }
 
 #[derive(Default, Serialize, Deserialize)]

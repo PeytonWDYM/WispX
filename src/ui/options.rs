@@ -1,9 +1,13 @@
-use super::{Action, ListenLine, ListenSource, ListenTask, OptionsWindow, blur, chart};
+use super::{
+    Action, HistoryDay, HistoryEntry, ListenLine, ListenSource, ListenTask, OptionsWindow, blur,
+    chart,
+};
 use crate::{
     audio::{
         capture::{self, Device},
         recorder::{self, Levels, Recorder},
     },
+    history::{self, HistoryStore},
     hotkey::{Hotkey, listen_conflict},
     listen::{Listen, Stage, SummaryState, assembly::clock},
     settings::{Settings, SettingsStore},
@@ -30,6 +34,8 @@ use std::{
 };
 
 const VALIDATION: &str = "Use a modifier plus a key (like Ctrl + Shift + D), two modifiers, Right Ctrl or Right Alt alone, or an F key.";
+const PAGES: i32 = 8;
+const HISTORY_PAGE_SIZE: usize = 50;
 const LANGUAGES: &[(&str, &str)] = &[
     ("Auto-detect", ""),
     ("English", "en"),
@@ -110,11 +116,14 @@ pub trait OptionsHost {
         None
     }
     fn listen_action(&self, _action: ListenAction) {}
+    /// Copies plain text to the clipboard; reports errors through the host's pill.
+    fn copy_text(&self, _id: String, _text: String) {}
 }
 pub struct Options {
     pub window: OptionsWindow,
     store: Rc<RefCell<SettingsStore>>,
     stats: Rc<RefCell<StatsStore>>,
+    history: Rc<RefCell<HistoryStore>>,
     host: Option<Rc<dyn OptionsHost>>,
     test: RefCell<Option<Recorder>>,
     timer: Timer,
@@ -124,6 +133,10 @@ pub struct Options {
     listen_levels: Rc<VecModel<f32>>,
     listen_timer: Timer,
     listen_stage: Cell<Option<Stage>>,
+    history_query: RefCell<String>,
+    history_limit: Cell<usize>,
+    copied_timer: Timer,
+    hover_blur: RefCell<Option<(i64, u32, u32, u32)>>,
 }
 fn strings(values: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
     Rc::new(VecModel::from(
@@ -152,6 +165,7 @@ impl Options {
     pub fn new(
         store: Rc<RefCell<SettingsStore>>,
         stats: Rc<RefCell<StatsStore>>,
+        history: Rc<RefCell<HistoryStore>>,
         host: Option<Rc<dyn OptionsHost>>,
         tour: bool,
     ) -> Result<Rc<Self>, slint::PlatformError> {
@@ -176,6 +190,7 @@ impl Options {
             window.set_dictionary_limit(MAX_DICTIONARY_ENTRIES as i32);
             window.set_version(env!("CARGO_PKG_VERSION").into());
             window.set_idle_pill(settings.idle_pill);
+            window.set_history_enabled(settings.save_history);
             window.set_startup(host.as_ref().is_some_and(|h| h.startup()));
             let devices = recorder::input_devices().unwrap_or_default();
             let selected = devices
@@ -202,6 +217,7 @@ impl Options {
             window,
             store: store.clone(),
             stats,
+            history,
             host,
             test: RefCell::new(None),
             timer: Timer::default(),
@@ -210,12 +226,17 @@ impl Options {
             listen_levels: Rc::new(VecModel::default()),
             listen_timer: Timer::default(),
             listen_stage: Cell::new(None),
+            history_query: RefCell::new(String::new()),
+            history_limit: Cell::new(HISTORY_PAGE_SIZE),
+            copied_timer: Timer::default(),
+            hover_blur: RefCell::new(None),
         });
         ui.window.set_listen_levels(ui.listen_levels.clone().into());
         ui.window
             .set_listen_include_microphone(store.borrow().value.listen_include_microphone);
         ui.refresh_account();
         ui.refresh_stats();
+        ui.refresh_history();
         ui.show_keys(false);
         ui.load_listen_devices();
         ui.refresh_listen();
@@ -296,6 +317,41 @@ impl Options {
             }
         });
         let weak = Rc::downgrade(&ui);
+        ui.window.on_history_search(move |value| {
+            if let Some(ui) = weak.upgrade() {
+                *ui.history_query.borrow_mut() = value.to_string();
+                ui.history_limit.set(HISTORY_PAGE_SIZE);
+                ui.clear_hover_blur();
+                ui.refresh_history();
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        ui.window.on_history_more(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.history_limit
+                    .set(ui.history_limit.get().saturating_add(HISTORY_PAGE_SIZE));
+                ui.refresh_history();
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        ui.window.on_history_hover(move |id, width, height| {
+            if let Some(ui) = weak.upgrade() {
+                ui.hover_history_row(id.as_str(), width, height);
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        ui.window.on_history_copy(move |id| {
+            if let Some(ui) = weak.upgrade() {
+                ui.copy_history_row(id.as_str());
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        ui.window.on_history_remove(move |id| {
+            if let Some(ui) = weak.upgrade() {
+                ui.remove_history_row(id.as_str());
+            }
+        });
+        let weak = Rc::downgrade(&ui);
         ui.window.window().on_close_requested(move || {
             if let Some(ui) = weak.upgrade() {
                 ui.cleanup();
@@ -328,6 +384,7 @@ impl Options {
                         Timer::single_shot(Duration::ZERO, move || {
                             if let Some(ui) = weak.upgrade() {
                                 refresh_email_frames(&ui.window);
+                                ui.clear_hover_blur();
                             }
                         });
                     }
@@ -338,8 +395,12 @@ impl Options {
                             && event.physical_key == PhysicalKey::Code(KeyCode::Tab)
                             && modifiers.get().control_key() =>
                     {
-                        let step = if modifiers.get().shift_key() { 6 } else { 1 };
-                        ui.window.set_page((ui.window.get_page() + step) % 7);
+                        let step = if modifiers.get().shift_key() {
+                            PAGES - 1
+                        } else {
+                            1
+                        };
+                        ui.window.set_page((ui.window.get_page() + step) % PAGES);
                         return EventResult::PreventDefault;
                     }
                     _ => {}
@@ -351,7 +412,7 @@ impl Options {
     }
     pub fn show(&self) -> Result<(), slint::PlatformError> {
         self.refresh_account();
-        self.refresh_stats();
+        self.refresh_stats_and_history();
         let opening = !self.window.window().is_visible();
         self.window.show()?;
         if opening {
@@ -399,6 +460,149 @@ impl Options {
         ][first.month() as usize - 1];
         self.window
             .set_stats_first_date(format!("{month} {}", first.day()).into());
+    }
+    /// Refreshes both Stats and History after dictation completion or opening Options.
+    pub fn refresh_stats_and_history(&self) {
+        self.refresh_stats();
+        self.refresh_history();
+    }
+    /// Filters, slices, and groups saved dictations by local day for the History page.
+    pub fn refresh_history(&self) {
+        if let Err(error) = self.history.borrow_mut().prune() {
+            eprintln!("History: {error}");
+        }
+        let store = self.history.borrow();
+        let entries = &store.value.entries;
+        self.window.set_history_has_entries(!entries.is_empty());
+        let query = self.history_query.borrow().trim().to_lowercase();
+        let limit = self.history_limit.get();
+        let offset = stats::local_offset();
+        let today = stats::today();
+        let mut matched = 0usize;
+        let mut has_more = false;
+        let mut groups: Vec<(String, Vec<HistoryEntry>)> = Vec::new();
+        for entry in entries {
+            if !query.is_empty() && !entry.text.to_lowercase().contains(&query) {
+                continue;
+            }
+            if matched >= limit {
+                has_more = true;
+                break;
+            }
+            matched += 1;
+            let label = history::day_label(history::local_date(entry.at, offset), today);
+            let row = HistoryEntry {
+                id: entry.at.to_string().into(),
+                time: history::format_time(entry.at, offset).into(),
+                text: history::preview_text(&entry.text).into(),
+            };
+            if let Some((_, rows)) = groups.last_mut().filter(|(day, _)| day == &label) {
+                rows.push(row);
+            } else {
+                groups.push((label, vec![row]));
+            }
+        }
+        let days = groups
+            .into_iter()
+            .map(|(label, rows)| HistoryDay {
+                label: label.into(),
+                entries: Rc::new(VecModel::from(rows)).into(),
+            })
+            .collect::<Vec<_>>();
+        self.window
+            .set_history_days(Rc::new(VecModel::from(days)).into());
+        self.window.set_history_has_more(has_more);
+    }
+    fn clear_hover_blur(&self) {
+        self.hover_blur.borrow_mut().take();
+        self.window.set_history_blur_id("".into());
+        self.window.set_history_blur_image(slint::Image::default());
+    }
+    /// Clears the inline Copied indicator if the failed copy still matches `id`.
+    pub fn clear_copied(&self, id: &str) {
+        if self.window.get_history_copied_id().as_str() == id {
+            self.copied_timer.stop();
+            self.window.set_history_copied_id("".into());
+        }
+    }
+    fn hover_history_row(&self, id: &str, width: f32, height: f32) {
+        let Ok(at) = id.parse::<i64>() else {
+            return;
+        };
+        let scale = self.window.window().scale_factor();
+        let key = (
+            at,
+            (width * 10.0).round() as u32,
+            (height * 10.0).round() as u32,
+            (scale * 100.0).round() as u32,
+        );
+        if *self.hover_blur.borrow() == Some(key) {
+            return;
+        }
+        let Some((preview, time)) = self.history.borrow().get(at).map(|entry| {
+            (
+                history::preview_text(&entry.text),
+                history::format_time(entry.at, stats::local_offset()),
+            )
+        }) else {
+            return;
+        };
+        if let Some(image) = blur::row(
+            &preview,
+            &time,
+            width,
+            height,
+            self.window.get_text_font().as_str(),
+            14.0,
+            scale,
+        ) {
+            *self.hover_blur.borrow_mut() = Some(key);
+            self.window.set_history_blur_id(id.into());
+            self.window.set_history_blur_image(image);
+        }
+    }
+    fn copy_history_row(&self, id: &str) {
+        let Ok(at) = id.parse::<i64>() else {
+            return;
+        };
+        let Some(text) = self.history.borrow().get(at).map(|e| e.text.clone()) else {
+            return;
+        };
+        self.window.set_history_copied_id(id.into());
+        let expected = id.to_owned();
+        let weak = self.window.as_weak();
+        self.copied_timer.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(1200),
+            move || {
+                if let Some(window) = weak.upgrade()
+                    && window.get_history_copied_id().as_str() == expected
+                {
+                    window.set_history_copied_id("".into());
+                }
+            },
+        );
+        if let Some(host) = &self.host {
+            host.copy_text(id.to_owned(), text);
+        }
+    }
+    fn remove_history_row(&self, id: &str) {
+        let Ok(at) = id.parse::<i64>() else {
+            return;
+        };
+        match self.history.borrow_mut().remove(at) {
+            Ok(_) => {
+                self.window.set_history_error("".into());
+                self.clear_copied(id);
+                if self.hover_blur.borrow().is_some_and(|k| k.0 == at) {
+                    self.clear_hover_blur();
+                }
+                self.refresh_history();
+            }
+            Err(error) => self
+                .window
+                .set_history_error(format!("Couldn't remove transcript: {error}").into()),
+        }
     }
     fn refresh_account(&self) {
         self.window.set_signed_in(auth::login().is_some());
@@ -813,6 +1017,29 @@ impl Options {
                 }
             }
             Action::TestMicrophone => self.toggle_test(),
+            Action::HistoryToggle => {
+                self.store.borrow_mut().value.save_history = self.window.get_history_enabled();
+                self.save();
+                self.refresh_history();
+            }
+            Action::HistoryClear => {
+                let result = self.history.borrow_mut().clear();
+                match result {
+                    Ok(()) => {
+                        self.window.set_history_error("".into());
+                        self.history_query.borrow_mut().clear();
+                        self.window.set_history_query("".into());
+                        self.history_limit.set(HISTORY_PAGE_SIZE);
+                        self.copied_timer.stop();
+                        self.window.set_history_copied_id("".into());
+                        self.clear_hover_blur();
+                        self.refresh_history();
+                    }
+                    Err(error) => self
+                        .window
+                        .set_history_error(format!("Couldn't clear history: {error}").into()),
+                }
+            }
             Action::ResetStats => {
                 let result = self.stats.borrow_mut().reset();
                 match result {
@@ -856,7 +1083,9 @@ impl Options {
             }
             Action::PageChanged => {
                 self.cleanup();
-                self.refresh_stats();
+                self.history_limit.set(HISTORY_PAGE_SIZE);
+                self.clear_hover_blur();
+                self.refresh_stats_and_history();
                 if self.window.get_page() == 4 && self.window.get_listen_stage() == 0 {
                     self.load_listen_devices();
                 }

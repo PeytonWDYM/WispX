@@ -1,7 +1,10 @@
 //! The Options window rendered offscreen, without a display: keyboard checks of the
 //! Listen page, and (on request) screenshots of each Listen state for review. The data
 //! here is fixture text set straight on the window; it never reaches a real session.
-use super::{Action, ListenLine, ListenSource, ListenTask, OptionsWindow, Palette};
+use super::{
+    Action, HistoryDay, HistoryEntry, ListenLine, ListenSource, ListenTask, OptionsWindow, Palette,
+    blur,
+};
 use slint::{
     ComponentHandle, ModelRc, SharedString, VecModel,
     platform::{
@@ -341,4 +344,85 @@ fn cleanup_screenshots() {
         ui.set_dictionary_limit(crate::transcribe::cleanup::MAX_DICTIONARY_ENTRIES as i32);
         snapshot(&ui, &dir.join(format!("cleanup-{name}.png")));
     }
+}
+
+#[test]
+fn history_keyboard_escape_and_hover_blur_work() {
+    let (ui, actions) = options(820, 560);
+    ui.set_page(5);
+    ui.set_history_enabled(true);
+    ui.set_history_has_entries(true);
+    ui.set_history_days(model(vec![HistoryDay {
+        label: "Today".into(),
+        entries: model(vec![HistoryEntry {
+            id: "100".into(),
+            time: "2:41 PM".into(),
+            text: "Keep the fix minimal and leave the Linux runtime alone.".into(),
+        }]),
+    }]));
+
+    let hovered = Rc::new(RefCell::new(Vec::<(String, f32, f32)>::new()));
+    let copied = Rc::new(RefCell::new(Vec::<String>::new()));
+    let removed = Rc::new(RefCell::new(Vec::<String>::new()));
+    let searched = Rc::new(RefCell::new(Vec::<String>::new()));
+    let h = hovered.clone();
+    let weak = ui.as_weak();
+    ui.on_history_hover(move |id, w, height| {
+        h.borrow_mut().push((id.to_string(), w, height));
+        if let Some(ui) = weak.upgrade()
+            && let Some(image) = blur::row(
+                "Keep the fix minimal and leave the Linux runtime alone.",
+                "2:41 PM",
+                w,
+                height,
+                ui.get_text_font().as_str(),
+                14.0,
+                ui.window().scale_factor(),
+            )
+        {
+            ui.set_history_blur_id(id);
+            ui.set_history_blur_image(image);
+        }
+    });
+    let c = copied.clone();
+    ui.on_history_copy(move |id| c.borrow_mut().push(id.to_string()));
+    let r = removed.clone();
+    ui.on_history_remove(move |id| r.borrow_mut().push(id.to_string()));
+    let s = searched.clone();
+    ui.on_history_search(move |q| s.borrow_mut().push(q.to_string()));
+    settle();
+
+    // Esc clears an active search query before closing Options.
+    ui.set_history_query("minimal".into());
+    actions.borrow_mut().clear();
+    ui.invoke_focus_page();
+    key(&ui, Key::Escape);
+    assert_eq!(ui.get_history_query().as_str(), "");
+    assert_eq!(searched.borrow().as_slice(), &[""]);
+    assert!(!actions.borrow().contains(&Action::Close));
+
+    // Esc with an empty query still closes Options.
+    key(&ui, Key::Escape);
+    assert!(actions.borrow().contains(&Action::Close));
+
+    // Hovering a row triggers blur generation and populates the blurred image.
+    ui.set_history_demo_hover_id("100".into());
+    settle();
+    assert!(!hovered.borrow().is_empty());
+    assert_eq!(ui.get_history_blur_id().as_str(), "100");
+    assert!(ui.get_history_blur_image().size().width > 0);
+
+    // Tabbing into the row lets Enter copy it and Delete remove it.
+    ui.set_history_demo_hover_id("".into());
+    ui.invoke_focus_page();
+    for _ in 0..8 {
+        tab(&ui);
+        key(&ui, Key::Return);
+        if !copied.borrow().is_empty() {
+            break;
+        }
+    }
+    assert_eq!(copied.borrow().as_slice(), &["100"]);
+    key(&ui, Key::Delete);
+    assert_eq!(removed.borrow().as_slice(), &["100"]);
 }
