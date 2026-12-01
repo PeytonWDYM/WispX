@@ -1,5 +1,5 @@
 import { Button, ComboBox, Palette, Switch } from "std-widgets.slint";
-import { Card, CardHeader, Description, Glyphs } from "components.slint";
+import { Card, CardHeader, Description, Glyphs, Label, Paragraph } from "components.slint";
 
 export struct ListenLine { time: string, text: string, gap: bool }
 export struct ListenSource { label: string, device: string }
@@ -41,14 +41,6 @@ component Row inherits Rectangle {
     mark := Text { x: 0; y: 0; width: root.lead-width; text: root.lead; font-size: root.lead-size; color: root.lead-color; }
     body := Text { x: root.lead-width + root.gap; y: 0; width: root.width - self.x; text: root.text; wrap: word-wrap; color: root.text-color; }
 }
-// Wrapped body text whose height follows its laid-out width; nested conditional
-// layouts otherwise measure it too short and the card's contents overflow.
-component Paragraph inherits Text {
-    wrap: word-wrap;
-    color: Palette.foreground;
-    height: self.preferred-height;
-}
-component Label inherits Text { font-size: 12px; font-weight: 600; color: Palette.alternate-foreground; }
 // One tab of a tab list. Only the selected tab is in the Tab order; the arrow keys move
 // between tabs and select them, and Space or Enter select the focused one.
 component Tab inherits Rectangle {

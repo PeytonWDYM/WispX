@@ -32,7 +32,7 @@ try {
             New-Item -ItemType Directory -Force -Path $destination | Out-Null
             $process = Start-Process -FilePath $Exe -ArgumentList @('--portable', '--options-tour', ('"' + $destination + '"')) -WindowStyle Hidden -Wait -PassThru
             if ($process.ExitCode -ne 0) { throw "Stats tour failed ($state, $theme): $($process.ExitCode)" }
-            $screenshot = Get-Item -LiteralPath (Join-Path $destination '5-stats.png')
+            $screenshot = Get-Item -LiteralPath (Join-Path $destination '7-stats.png')
             if ($screenshot.Length -lt 10000) { throw "Stats screenshot is unexpectedly small: $($screenshot.FullName)" }
             Write-Output $screenshot.FullName
         }

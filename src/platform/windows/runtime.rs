@@ -11,6 +11,7 @@ use super::{
 use crate::{
     app::{Controller, Delivery, Dictation, DictationError, Finish, MessageKind, Pill},
     audio::{duck, opus, sounds::Cue},
+    history::{self, HistoryStore},
     hotkey_machine::HotkeyEvent,
     listen::{self, Listen, Stage},
     settings::{Settings, SettingsStore},
@@ -55,6 +56,7 @@ pub struct Runtime {
     pill_restore: slint::Timer,
     store: Rc<RefCell<SettingsStore>>,
     stats: Rc<RefCell<StatsStore>>,
+    history: Rc<RefCell<HistoryStore>>,
     options: RefCell<Option<Rc<Options>>>,
     hook: Hook,
     overlay: Overlay,
@@ -94,6 +96,7 @@ impl Runtime {
             pill_restore: slint::Timer::default(),
             store: Rc::new(RefCell::new(store)),
             stats: Rc::new(RefCell::new(StatsStore::load()?)),
+            history: Rc::new(RefCell::new(HistoryStore::load()?)),
             options: RefCell::new(None),
             hook,
             overlay,
@@ -425,16 +428,16 @@ impl Runtime {
                 }
             }
             Event::Complete(result) => {
-                if let Ok(dictation) = &result
-                    && let Err(error) = self
-                        .stats
-                        .borrow_mut()
-                        .record(&dictation.text, dictation.spoken)
-                {
-                    eprintln!("Statistics: {error}");
+                if let Ok(dictation) = &result {
+                    history::remember(
+                        dictation,
+                        &self.store.borrow().value,
+                        &self.stats,
+                        &self.history,
+                    );
                 }
                 if let Some(ui) = self.options.borrow().as_ref() {
-                    ui.refresh_stats();
+                    ui.refresh_stats_and_history();
                 }
                 let pill = self.controller.borrow_mut().complete(result);
                 self.refresh_tray();
@@ -453,7 +456,13 @@ impl Runtime {
     fn open_options(self: &Rc<Self>) {
         if self.options.borrow().is_none() {
             let host = Rc::new(Host(Rc::downgrade(self)));
-            match Options::new(self.store.clone(), self.stats.clone(), Some(host), false) {
+            match Options::new(
+                self.store.clone(),
+                self.stats.clone(),
+                self.history.clone(),
+                Some(host),
+                false,
+            ) {
                 Ok(ui) => *self.options.borrow_mut() = Some(ui),
                 Err(error) => {
                     self.show(Pill::message(error.to_string(), MessageKind::Error, 2.6));
@@ -667,6 +676,19 @@ impl OptionsHost for Host {
         if let Some(app) = self.0.upgrade() {
             // Deferred: the page's own callback is still on the stack and may be replaced.
             slint::Timer::single_shot(Duration::ZERO, move || app.listen_action(action));
+        }
+    }
+    fn copy_text(&self, id: String, text: String) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(app) = self.0.upgrade()
+            && let Err(error) = clipboard::set_text(&text, false)
+        {
+            if let Some(ui) = app.options.borrow().as_ref() {
+                ui.clear_copied(&id);
+            }
+            app.show(Pill::message(error.message(), MessageKind::Error, 2.6));
         }
     }
 }

@@ -18,9 +18,19 @@ export global Glyphs {
     in-out property <string> context: "\u{e8a5}";
     in-out property <string> dictionary: "\u{e82d}";
     in-out property <string> listen: "\u{e7f6}";
+    in-out property <string> history: "\u{e81c}";
+    in-out property <string> copy: "\u{e8c8}";
 }
 export component Heading inherits Text { font-size: 28px; font-weight: 600; color: Palette.foreground; }
 export component Description inherits Text { font-size: 12px; color: Palette.alternate-foreground; wrap: word-wrap; }
+export component Label inherits Text { font-size: 12px; font-weight: 600; color: Palette.alternate-foreground; }
+// Wrapped body text whose height follows its laid-out width; nested conditional
+// layouts otherwise measure it too short and the card's contents overflow.
+export component Paragraph inherits Text {
+    wrap: word-wrap;
+    color: Palette.foreground;
+    height: self.preferred-height;
+}
 export component Card inherits Rectangle {
     vertical-stretch: 0;
     background: Palette.control-background;

@@ -1,0 +1,304 @@
+import { Button, LineEdit, Palette, Switch } from "std-widgets.slint";
+import { Description, Glyphs, Label, ToggleCard } from "components.slint";
+
+export struct HistoryEntry {
+    id: string,
+    time: string,
+    text: string,
+}
+
+export struct HistoryDay {
+    label: string,
+    entries: [HistoryEntry],
+}
+
+component HistoryRow inherits Rectangle {
+    in property <string> icon-font;
+    in property <HistoryEntry> entry;
+    in property <bool> copied;
+    in property <bool> force-hover;
+    in property <string> blur-id;
+    in property <image> blur-image;
+    callback hovered(string, length, length);
+    callback copy(string);
+    callback remove(string);
+
+    private property <bool> has-blur: root.blur-id == root.entry.id && root.blur-image.width > 0;
+    private property <bool> active: row-hit.has-hover || del-hit.has-hover || scope.has-focus || root.copied || root.force-hover;
+    private property <float> mix: root.active ? 1 : 0;
+    animate mix { duration: 150ms; easing: cubic-bezier(0.333333, 1, 0.666667, 1); }
+
+    changed active => {
+        if (root.active) {
+            root.hovered(root.entry.id, root.width, root.height);
+        }
+    }
+    changed width => {
+        if (root.active) {
+            root.hovered(root.entry.id, root.width, root.height);
+        }
+    }
+
+    height: max(body.preferred-height + 24px, 48px);
+    clip: true;
+
+    body := Text {
+        x: 14px;
+        y: 12px;
+        width: max(40px, root.width - 108px);
+        text: root.entry.text;
+        wrap: word-wrap;
+        color: Palette.foreground;
+        opacity: root.has-blur ? (1 - root.mix) : (1 - root.mix * 0.72);
+    }
+
+    Text {
+        x: root.width - 82px;
+        y: 13px;
+        width: 68px;
+        horizontal-alignment: right;
+        text: root.entry.time;
+        font-size: 12px;
+        color: Palette.alternate-foreground;
+        opacity: root.has-blur ? (1 - root.mix) : (1 - root.mix * 0.72);
+    }
+
+    if root.has-blur: Image {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        source: root.blur-image;
+        image-fit: fill;
+        colorize: Palette.foreground;
+        opacity: root.mix * 0.52;
+    }
+
+    Rectangle {
+        background: Palette.background.with-alpha(0.26 * root.mix);
+    }
+
+    if scope.has-focus: Rectangle {
+        x: 2px;
+        y: 2px;
+        width: parent.width - 4px;
+        height: parent.height - 4px;
+        border-radius: 6px;
+        border-width: 2px;
+        border-color: Palette.accent-background;
+    }
+
+    scope := FocusScope {
+        focus-on-click: false;
+        accessible-role: button;
+        accessible-label: root.copied ? "Copied transcript" : "Copy transcript: " + root.entry.text;
+        accessible-action-default => { root.copy(root.entry.id); }
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.copy(root.entry.id);
+                return accept;
+            }
+            if (event.text == Key.Delete) {
+                root.remove(root.entry.id);
+                return accept;
+            }
+            return reject;
+        }
+        row-hit := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.copy(root.entry.id); }
+        }
+    }
+
+    Rectangle {
+        width: pill-layout.preferred-width;
+        height: 30px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: root.copied ? Palette.accent-background : Palette.border;
+        background: root.copied ? Palette.accent-background : Palette.alternate-background;
+        opacity: root.mix;
+        transform-scale-x: 96% + 4% * root.mix;
+        transform-scale-y: 96% + 4% * root.mix;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+
+        pill-layout := HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 6px;
+            Text {
+                text: root.copied ? Glyphs.signed-in : Glyphs.copy;
+                font-family: root.icon-font;
+                font-size: 13px;
+                color: root.copied ? Palette.accent-foreground : Palette.foreground;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.copied ? "Copied" : "Copy";
+                font-size: 13px;
+                font-weight: 600;
+                color: root.copied ? Palette.accent-foreground : Palette.foreground;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    Rectangle {
+        x: parent.width - 34px;
+        y: (parent.height - self.height) / 2;
+        width: 24px;
+        height: 24px;
+        border-radius: 5px;
+        background: del-hit.has-hover ? Palette.alternate-background : transparent;
+        opacity: root.mix;
+        Text {
+            text: "×";
+            font-size: 16px;
+            color: del-hit.has-hover ? Palette.foreground : Palette.alternate-foreground;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        del-hit := TouchArea {
+            enabled: root.active;
+            mouse-cursor: pointer;
+            accessible-role: button;
+            accessible-label: "Delete transcript";
+            clicked => { root.remove(root.entry.id); }
+        }
+    }
+}
+
+export component HistoryPage inherits VerticalLayout {
+    in property <string> icon-font;
+    in-out property <bool> enabled;
+    in property <bool> has-entries;
+    in-out property <string> query;
+    in property <[HistoryDay]> days;
+    in property <bool> has-more;
+    in property <string> copied-id;
+    in property <string> demo-hover-id;
+    in property <string> blur-id;
+    in property <image> blur-image;
+    in property <string> error;
+    // Recreated whenever the page is shown, so leaving the page cancels a pending clear.
+    private property <bool> confirming: false;
+    callback toggle-enabled;
+    callback search-changed(string);
+    callback hover-row(string, length, length);
+    callback copy-entry(string);
+    callback remove-entry(string);
+    callback show-more;
+    callback clear-all;
+
+    vertical-stretch: 0;
+    spacing: 12px;
+
+    if !root.enabled && !root.has-entries: ToggleCard {
+        icon-font: root.icon-font;
+        glyph: Glyphs.history;
+        title: "Save transcripts";
+        detail: "Keep what you dictate on this PC for 30 days so you can find and copy it again. Stored locally, never uploaded or synced.";
+        checked <=> root.enabled;
+        toggled => { root.toggle-enabled(); }
+    }
+
+    if root.enabled || root.has-entries: VerticalLayout {
+        spacing: 14px;
+        HorizontalLayout {
+            spacing: 12px;
+            LineEdit {
+                placeholder-text: "Search transcripts…";
+                horizontal-stretch: 1;
+                text <=> root.query;
+                edited(value) => {
+                    root.confirming = false;
+                    root.search-changed(value);
+                }
+            }
+            Switch {
+                text: "Save new dictations";
+                checked <=> root.enabled;
+                toggled => {
+                    root.confirming = false;
+                    root.toggle-enabled();
+                }
+            }
+        }
+
+        if !root.has-entries: Description {
+            height: 140px;
+            text: "Dictate something and it will show up here.";
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        if root.has-entries && root.days.length == 0: Description {
+            height: 140px;
+            text: "No matches for \"" + root.query + "\".";
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        for day in root.days: VerticalLayout {
+            spacing: 6px;
+            Label { text: day.label; }
+            Rectangle {
+                background: Palette.control-background;
+                border-color: Palette.border;
+                border-width: 1px;
+                border-radius: 8px;
+                clip: true;
+                VerticalLayout {
+                    spacing: 0px;
+                    for entry[idx] in day.entries: VerticalLayout {
+                        spacing: 0px;
+                        if idx > 0: Rectangle { height: 1px; background: Palette.border; }
+                        HistoryRow {
+                            icon-font: root.icon-font;
+                            entry: entry;
+                            copied: root.copied-id == entry.id;
+                            force-hover: root.demo-hover-id == entry.id;
+                            blur-id: root.blur-id;
+                            blur-image: root.blur-image;
+                            hovered(id, w, h) => { root.hover-row(id, w, h); }
+                            copy(id) => { root.copy-entry(id); }
+                            remove(id) => { root.remove-entry(id); }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.has-more: HorizontalLayout {
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                text: "Show more";
+                clicked => { root.show-more(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        if root.has-entries && root.query == "": HorizontalLayout {
+            spacing: 8px;
+            if root.confirming: Description { text: "This can't be undone."; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+            if !root.confirming: Button {
+                text: "Clear history…";
+                clicked => { root.confirming = true; }
+            }
+            if root.confirming: Button { text: "Cancel"; clicked => { root.confirming = false; } }
+            if root.confirming: Button {
+                text: "Clear";
+                primary: true;
+                clicked => {
+                    root.confirming = false;
+                    root.clear-all();
+                }
+            }
+        }
+
+        if root.error != "": Description { text: root.error; color: #b88922; }
+    }
+}

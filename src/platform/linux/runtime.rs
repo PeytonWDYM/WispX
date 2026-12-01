@@ -14,6 +14,7 @@ use super::{
 use crate::{
     app::{Controller, Delivery, Dictation, DictationError, Finish, MessageKind, Pill},
     audio::{duck, opus, sounds::Cue},
+    history::{self, HistoryStore},
     hotkey_machine::HotkeyEvent,
     listen::{self, Listen, Stage},
     settings::{Settings, SettingsStore},
@@ -42,6 +43,7 @@ pub enum Event {
     /// Notes of session `0` at revision `1` were saved to the path, or the save failed.
     ListenSaved(u64, u64, Result<Option<PathBuf>, String>),
     ListenCopied(Result<(), String>),
+    HistoryCopied(String, Result<(), String>),
 }
 pub fn post(event: Event) {
     let _ = slint::invoke_from_event_loop(move || {
@@ -59,6 +61,7 @@ pub struct Runtime {
     pill_restore: slint::Timer,
     store: Rc<RefCell<SettingsStore>>,
     stats: Rc<RefCell<StatsStore>>,
+    history: Rc<RefCell<HistoryStore>>,
     options: RefCell<Option<Rc<Options>>>,
     hotkeys: Hotkeys,
     overlay: Overlay,
@@ -109,6 +112,7 @@ impl Runtime {
             pill_restore: slint::Timer::default(),
             store: Rc::new(RefCell::new(store)),
             stats: Rc::new(RefCell::new(StatsStore::load()?)),
+            history: Rc::new(RefCell::new(HistoryStore::load()?)),
             options: RefCell::new(None),
             hotkeys,
             overlay,
@@ -480,6 +484,13 @@ impl Runtime {
                 Ok(()) => Pill::message("Copied", MessageKind::Success, 1.6),
                 Err(error) => Pill::message(error, MessageKind::Error, 2.6),
             }),
+            Event::HistoryCopied(id, Err(error)) => {
+                if let Some(ui) = self.options.borrow().as_ref() {
+                    ui.clear_copied(&id);
+                }
+                self.show(Pill::message(error, MessageKind::Error, 2.6));
+            }
+            Event::HistoryCopied(_, Ok(())) => {}
             Event::Instance(InstanceEvent::Quit) | Event::Tray(TrayAction::Quit) => {
                 self.request_quit();
             }
@@ -502,16 +513,16 @@ impl Runtime {
                 self.tray.balloon("WispX", &self.usage(), 7000);
             }
             Event::Complete(result) => {
-                if let Ok(dictation) = &result
-                    && let Err(error) = self
-                        .stats
-                        .borrow_mut()
-                        .record(&dictation.text, dictation.spoken)
-                {
-                    eprintln!("Statistics: {error}");
+                if let Ok(dictation) = &result {
+                    history::remember(
+                        dictation,
+                        &self.store.borrow().value,
+                        &self.stats,
+                        &self.history,
+                    );
                 }
                 if let Some(ui) = self.options.borrow().as_ref() {
-                    ui.refresh_stats();
+                    ui.refresh_stats_and_history();
                 }
                 let pill = self.controller.borrow_mut().complete(result);
                 self.refresh_tray();
@@ -530,7 +541,13 @@ impl Runtime {
     fn open_options(self: &Rc<Self>) {
         if self.options.borrow().is_none() {
             let host = Rc::new(Host(Rc::downgrade(self)));
-            match Options::new(self.store.clone(), self.stats.clone(), Some(host), false) {
+            match Options::new(
+                self.store.clone(),
+                self.stats.clone(),
+                self.history.clone(),
+                Some(host),
+                false,
+            ) {
                 Ok(ui) => *self.options.borrow_mut() = Some(ui),
                 Err(error) => {
                     eprintln!("Options: {error}");
@@ -782,6 +799,15 @@ impl OptionsHost for Host {
         if let Some(app) = self.0.upgrade() {
             // Deferred: the page's own callback is still on the stack and may be replaced.
             slint::Timer::single_shot(Duration::ZERO, move || app.listen_action(action));
+        }
+    }
+    fn copy_text(&self, id: String, text: String) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(app) = self.0.upgrade() {
+            let paster = app.paster.clone();
+            std::thread::spawn(move || post(Event::HistoryCopied(id, paster.copy(&text))));
         }
     }
 }

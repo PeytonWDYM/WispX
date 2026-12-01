@@ -30,6 +30,8 @@ pub struct Settings {
     pub listen_include_microphone: bool,
     /// Platform microphone ID for Listen; empty follows the system default input.
     pub listen_microphone: String,
+    /// Save completed dictations locally for 30 days. Off by default.
+    pub save_history: bool,
 }
 fn listen_hotkey<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Hotkey, D::Error> {
     Ok(serde_json::Value::deserialize(deserializer)?
@@ -63,6 +65,7 @@ impl Default for Settings {
             listen_output: String::new(),
             listen_include_microphone: false,
             listen_microphone: String::new(),
+            save_history: false,
         }
     }
 }
@@ -102,6 +105,30 @@ pub(crate) fn config_dir() -> io::Result<PathBuf> {
                 "Application data directory is unavailable",
             )
         })
+}
+
+/// Device-local WispX directory for data that must never roam or sync (such as transcript history).
+pub(crate) fn data_dir() -> io::Result<PathBuf> {
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".local").join("share"))
+        });
+    base.map(|dir| dir.join("WispX")).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "Local application data directory is unavailable",
+        )
+    })
 }
 
 /// Syncs a uniquely created sibling before atomically replacing the destination.
@@ -165,6 +192,24 @@ mod tests {
         assert_eq!(settings.listen_hotkey, Hotkey::listen_default());
         assert!(!settings.listen_include_microphone);
         assert!(settings.listen_output.is_empty());
+        assert!(!settings.save_history);
+    }
+
+    #[test]
+    fn save_history_round_trips_and_data_dir_stays_local() {
+        let settings = Settings {
+            save_history: true,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).expect("serialize");
+        assert!(json.contains(r#""SaveHistory":true"#), "{json}");
+        let back: Settings = serde_json::from_str(&json).expect("parse");
+        assert!(back.save_history);
+        let local = data_dir().expect("data dir");
+        assert!(local.ends_with("WispX"), "{}", local.display());
+        if let Ok(config) = config_dir() {
+            assert_ne!(local, config);
+        }
     }
 
     #[test]

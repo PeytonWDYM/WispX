@@ -1,6 +1,6 @@
 //! Read-only screenshots in a process without installation, tray or global hooks.
 use super::{Options, Palette};
-use slint::{ComponentHandle, Timer, TimerMode};
+use slint::{ComponentHandle, Model, Timer, TimerMode};
 use std::{
     cell::Cell,
     fs::{self, File},
@@ -25,16 +25,18 @@ pub fn start(ui: Rc<Options>, dir: PathBuf) -> io::Result<Timer> {
     }
     fs::create_dir_all(&dir)?;
     // Each step is the file name and page of one capture; the Account page is shot blurred,
-    // then again after the email is revealed.
-    const STEPS: [(&str, i32); 8] = [
+    // then revealed, and the History page is shot at rest, then with a hovered row blurred.
+    const STEPS: [(&str, i32); 10] = [
         ("1-account", 0),
         ("1-account-revealed", 0),
         ("2-shortcut", 1),
         ("3-audio", 2),
         ("4-cleanup", 3),
         ("5-listen", 4),
-        ("6-stats", 5),
-        ("7-general", 6),
+        ("6-history", 5),
+        ("6-history-hover", 5),
+        ("7-stats", 6),
+        ("8-general", 7),
     ];
     let step = Cell::new(0);
     let original_size = Cell::new(ui.window.window().size());
@@ -68,16 +70,34 @@ pub fn start(ui: Rc<Options>, dir: PathBuf) -> io::Result<Timer> {
         };
         step.set(i + 1);
         ui.window.set_email_revealed(name == "1-account-revealed");
+        if name == "6-history-hover" {
+            let hover_id = ui
+                .window
+                .get_history_days()
+                .iter()
+                .next()
+                .and_then(|day| {
+                    day.entries
+                        .iter()
+                        .nth(1)
+                        .or_else(|| day.entries.iter().next())
+                })
+                .map(|entry| entry.id)
+                .unwrap_or_default();
+            ui.window.set_history_demo_hover_id(hover_id);
+        } else {
+            ui.window.set_history_demo_hover_id("".into());
+        }
         ui.window.set_page(page);
         // Capture the full Stats page, including its reset card below the chart.
         let window = ui.window.window();
-        if name == "6-stats" {
+        if name == "7-stats" {
             original_size.set(window.size());
             window.set_size(slint::LogicalSize::new(
                 original_size.get().width as f32 / window.scale_factor(),
                 760.0,
             ));
-        } else if name == "7-general" {
+        } else if name == "8-general" {
             window.set_size(original_size.get());
         }
     });
